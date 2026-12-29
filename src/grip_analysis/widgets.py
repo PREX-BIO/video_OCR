@@ -6,6 +6,8 @@ from PySide6 import QtCore as C
 from PySide6 import QtGui as G
 from PySide6 import QtWidgets as W
 
+from .domain import RUN_NAME_LIMIT
+
 STYLE = """
 QWidget {
     color:#183448;
@@ -107,6 +109,53 @@ QStatusBar {background:#e1ebf1;color:#304f61;}
 QStatusBar QPushButton {padding:4px 11px;}
 QToolTip {background:#19394d;color:white;border:none;padding:6px;}
 """
+
+
+def run_label(run):
+    """Keep the short ID visible even for duplicate or very long display names."""
+    name = run.name if len(run.name) <= 22 else run.name[:21] + "…"
+    return f"{name}  ·  {run.run_id[:8]}" if name else run.run_id[:8]
+
+
+class RunNameEdit(W.QLineEdit):
+    """Keep the visible IME composition when a button takes focus or starts a run."""
+
+    def __init__(self, name=""):
+        super().__init__(name)
+        self.setAccessibleName("회차 이름")
+        self.setMaxLength(RUN_NAME_LIMIT)
+        self.setClearButtonEnabled(True)
+        self._preedit = ""
+        self.textChanged.connect(self._forget_composition)
+
+    def _forget_composition(self):
+        self._preedit = ""
+
+    def inputMethodEvent(self, event):
+        # A single event can commit one syllable and start composing the next.
+        super().inputMethodEvent(event)
+        self._preedit = event.preeditString()
+
+    def committed_text(self):
+        if self._preedit and G.QGuiApplication.focusObject() is self:
+            G.QGuiApplication.inputMethod().commit()
+        if self._preedit:
+            # Some platforms already moved focus without sending the final commit.
+            # Let Qt insert at the composition position, including selection edits.
+            event = G.QInputMethodEvent()
+            event.setCommitString(self._preedit)
+            self.inputMethodEvent(event)
+        return self.text()
+
+    def focusOutEvent(self, event):
+        if event.reason() != C.Qt.PopupFocusReason:
+            self.committed_text()
+        super().focusOutEvent(event)
+
+    def clear(self):
+        # A preedit-only field has no committed text, so textChanged may not fire.
+        self._forget_composition()
+        super().clear()
 
 
 def label(text="", name="sub"):

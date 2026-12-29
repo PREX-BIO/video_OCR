@@ -4,6 +4,7 @@ from math import isfinite
 
 from .alignment import edit_decisions, match
 from .ocr import DEFAULT_PERIOD, valid_display
+from .temporal import FADE_WARNING
 
 # These cues describe neighbouring *frames*. Check decreases again on settled
 # readings and require direct evidence even when the decoder filled a weak frame.
@@ -52,6 +53,8 @@ def _evidence(reading, frames, sync, bracketed):
     text = reading.text
     if not valid_display(text) or float(text) != reading.kg:
         return "표시값 미확정"
+    if reading.warning == FADE_WARNING:
+        return FADE_WARNING
     first = frames.get(reading.frame)
     if not first or first.get("seconds") != reading.t_read or first.get("text") != text:
         return "원본 프레임 대조 필요"
@@ -154,12 +157,14 @@ def _pending(run, samples, analysis, protected=()):
     highest = None
     # Skip unreadable refreshes when finding the next numerical value.
     following_values = {}
-    following = None
+    next_value = (None, False)
     for pair in reversed(pairs):
-        following_values[pair.reading_id] = following
+        following_values[pair.reading_id] = next_value
         value = pair.approved_kg if pair.approved else pair.display_kg
         if value is not None and isfinite(value):
-            following = value
+            # An unconfirmed projection can raise a spike warning, but cannot
+            # supply the rising context needed to approve an ambiguous neighbour.
+            next_value = value, pair.approved or readings[pair.reading_id].warning != FADE_WARNING
     for pair in pairs:
         key = pair.reading_id
         if pair.approved:
@@ -173,8 +178,8 @@ def _pending(run, samples, analysis, protected=()):
         if kg is None or not isfinite(kg):
             pending[key] = reading.warning or "표시값 미확정"
             continue
-        following = following_values[key]
-        bracketed = highest is not None and following is not None and highest < kg < following
+        following, can_bracket = following_values[key]
+        bracketed = can_bracket and highest is not None and highest < kg < following
         reason = _evidence(reading, frames, analysis.sync, bracketed)
         if not reason:
             if highest is not None and kg < highest:

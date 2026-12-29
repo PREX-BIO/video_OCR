@@ -17,6 +17,8 @@ from .lcd import (
     extract,
     states,
 )
+from .stroke_calibration import calibrate_strokes
+from .temporal import FADE_WARNING, fading_digits, stroke_levels
 
 __all__ = [
     "CENTERS",
@@ -128,7 +130,7 @@ def _decode(scores, reliability, sample, span, brightness_only):
     )
 
 
-def score(sample, mode, calibration=None, *, brightness_only=False):
+def score(sample, mode, calibration=None, *, brightness_only=False, strokes=None):
     """Normalize each channel separately and attenuate unreliable flanks."""
     span = scales(sample)
     ref = span if calibration is None else 0.7 * span + 0.3 * calibration
@@ -161,6 +163,15 @@ def score(sample, mode, calibration=None, *, brightness_only=False):
     blend[:, :7] = np.maximum(blend[:, :7], 0.8 * usable * reflected[:, :7])
     if brightness_only:
         blend.fill(0)
+    if strokes is not None:
+        mask = strokes.mask
+        if brightness_only:
+            light[:, :7][mask] = strokes.brightness_check[mask]
+        else:
+            light[:, :7][mask] = strokes.channels[..., 0][mask]
+            color[:, :7][mask] = strokes.channels[..., 1][mask]
+            # Blue excess separates faint remnants from newly active bars.
+            blend[:, :7][mask] = np.maximum(blend[:, :7][mask], strokes.color_weight)
     scores = light + blend * (color - light)
     reliability = 1 - 0.45 * unreliable[:, :7]
     obs = _decode(scores, reliability, sample, span, brightness_only)
@@ -219,6 +230,7 @@ def decode_sequence(samples, frames, times, forced="auto", cancelled=lambda: Fal
     """Calibrate channels per lighting condition, retaining the raw and selected evidence."""
     lighting = states(samples)
     calibration = {}
+    strokes = {}
     for state, name in [(BACKLIGHT_ON, "on"), (BACKLIGHT_OFF, "off")]:
         values = [
             scales(s)
@@ -227,6 +239,10 @@ def decode_sequence(samples, frames, times, forced="auto", cancelled=lambda: Fal
         ]
         if values:
             calibration[name] = np.median(values, axis=0)
+            if forced in ("auto", name):
+                strokes.update(
+                    calibrate_strokes(samples, frames, times, lighting, state, calibration[name])
+                )
     observations, alternatives = [], {}
     for i, (s, state, frame) in enumerate(zip(samples, lighting, frames, strict=True)):
         if cancelled():
@@ -237,7 +253,10 @@ def decode_sequence(samples, frames, times, forced="auto", cancelled=lambda: Fal
         if s is None:
             obs = Observation(None, 0, [], [], warning=frame["warning"])
         else:
-            options = [score(s, m, calibration.get(m)) for m in modes]
+            bars = strokes.get(i)
+            if bars is not None:
+                frame["stroke_calibrated"] = True
+            options = [score(s, m, calibration.get(m), strokes=bars) for m in modes]
             obs = _combine(options)
             if len(options) > 1:
                 alternatives[i] = options
@@ -245,7 +264,7 @@ def decode_sequence(samples, frames, times, forced="auto", cancelled=lambda: Fal
                     m: [o.text, o.confidence] for m, o in zip(modes, options, strict=True)
                 }
             frame["brightness_text"] = _combine(
-                [score(s, m, calibration.get(m), brightness_only=True) for m in modes]
+                [score(s, m, calibration.get(m), brightness_only=True, strokes=bars) for m in modes]
             ).text
         obs.backlight = state
         frame.update(raw_text=obs.text, raw_warning=obs.warning, tentative=obs.tentative)
@@ -361,9 +380,10 @@ def _stroke_grid(times, obs):
 
 def refresh(times, obs):
     """Fit a time grid to centers of clear plateaus. Missing refreshes are integer gaps."""
-    fitted = _stroke_grid(times, obs)
-    if fitted:
-        return fitted
+    return _stroke_grid(times, obs) or _plateau_grid(times, obs)
+
+
+def _plateau_grid(times, obs):
     centers = []
     i = 0
     while i < len(obs):
@@ -414,7 +434,9 @@ def _changed_unknown(obs, earlier, later):
 def candidates(times, obs, *, first_frame=0, check_gaps=False):
     if not len(times) or len(obs) != len(times) or np.any(np.diff(times) <= 0):
         raise ValueError("영상 시각이 없거나 순서가 잘못되었습니다.")
-    phase, period = refresh(times, obs)
+    fitted = _stroke_grid(times, obs)
+    phase, period = fitted or _plateau_grid(times, obs)
+    levels = stroke_levels(obs) if fitted else {}
     readings = []
     start = int(np.ceil((times[0] - phase) / period - 0.25))
     end = int(np.floor((times[-1] - phase) / period + 0.25))
@@ -439,7 +461,48 @@ def candidates(times, obs, *, first_frame=0, check_gaps=False):
                 and min(obs[i].confidence, obs[i + 1].confidence) > 0.02
             )
 
-        if not choices:
+        valid = [i for i in choices if stable(i) and abs(ts[i] - target) < period * 0.20]
+        pick = min(valid or choices, key=lambda i: abs(ts[i] - target), default=None)
+        # A fading bar can form a valid, repeated glyph before settling. Keep
+        # strong direct reads and never feed extrapolations back into frame votes.
+        strong = any(max(obs[i].confidence, obs[i + 1].confidence) >= 0.50 for i in valid)
+        fit = fading_digits(ts, obs, target, period, levels, _PATTERNS) if levels else None
+        if fit and valid_display(fit[0]) and (pick is None or obs[pick].text != fit[0]):
+            text, projected, lo, hi = fit
+            # A real glyph can settle just after the two-frame neighbourhood.
+            # Require repeated support before preferring it to another clear read.
+            direct = [
+                i
+                for i in range(lo, min(hi + 2, len(obs)))
+                if obs[i].text == text
+                and abs(ts[i] - target) <= period * 0.46
+                and (not strong or (i > pick and stable(i)))
+            ]
+            if direct:
+                valid = [i for i in valid if i in direct]
+                pick = min(valid or direct, key=lambda i: abs(ts[i] - target))
+            elif not strong:
+                if not readings or readings[-1].text != text:
+                    evidence = json.dumps(
+                        {
+                            "target": round(target, 6),
+                            "nearest": first_frame + k,
+                            "checked": first_frame + k,
+                            "flags": obs[k].flags,
+                            "backlight": obs[k].backlight,
+                            "segments": obs[k].contrasts,
+                            "dots": obs[k].dots,
+                            "original": obs[k].text,
+                            "settled_segments": projected,
+                            "window": [first_frame + lo, first_frame + hi],
+                        },
+                        ensure_ascii=False,
+                    )
+                    readings.append(
+                        Reading(k, float(ts[k]), float(text), evidence, FADE_WARNING, text=text)
+                    )
+                continue
+        if pick is None:
             if obs[k].warning and (
                 not readings
                 or (
@@ -464,8 +527,6 @@ def candidates(times, obs, *, first_frame=0, check_gaps=False):
                     )
                 )
             continue
-        valid = [i for i in choices if stable(i) and abs(ts[i] - target) < period * 0.20]
-        pick = min(valid or choices, key=lambda i: abs(ts[i] - target))
         kg = obs[pick].kg
         warning = "" if valid else "잔상·다음 프레임 확인 필요"
         # If the display is transiently larger than the following clear plateau, hold it.
@@ -486,6 +547,14 @@ def candidates(times, obs, *, first_frame=0, check_gaps=False):
                 first -= 1
         if (readings and first <= readings[-1].frame) or last == kg:
             continue
+        # Replace a pending estimate with its directly observed plateau.
+        if (
+            readings
+            and readings[-1].warning == FADE_WARNING
+            and readings[-1].kg == kg
+            and ts[first] - readings[-1].t_read < 1.5 * period
+        ):
+            readings.pop()
         if not warning:
             last = kg
         evidence = json.dumps(

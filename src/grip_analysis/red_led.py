@@ -47,9 +47,14 @@ class _Spot:
     red: float = 0
     brightness: float = 0
 
-    def bounds(self, shape):
+    def bounds(self, shape, *, core=False):
         h, w = shape
         r = self.radius
+        # A close-up can show a broad red halo over a lens that is red even
+        # when off. Measure the inner emitter for both edges and the full
+        # plateau, keeping the wider footprint for tracking and the overlay.
+        if core and r >= 4:
+            r //= 2
         return (
             max(0, self.x - r),
             max(0, self.y - r),
@@ -58,7 +63,7 @@ class _Spot:
         )
 
     def core(self, image):
-        x, y, right, bottom = self.bounds(image.shape[:2])
+        x, y, right, bottom = self.bounds(image.shape[:2], core=True)
         r, g, b, _ = cv.mean(image[y:bottom, x:right])
         return r, (r + g + b) / 3
 

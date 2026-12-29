@@ -437,7 +437,7 @@ class Review(W.QWidget):
         if run and not a.sync.aligned(run):
             summary += "    /    동기화 없음"
         elif run and a.sync.lag_ms is None:
-            summary += "    /    지연 미확정 · 미리보기"
+            summary += "    /    지연 미확정 · 0 ms 가정"
         self.subtitle.setText(summary)
         standalone = not m.samples and bool(run and run.status == "video_only")
         self.timeline.setVisible(bool(m.samples))
@@ -491,24 +491,18 @@ class Review(W.QWidget):
         self.batch.setEnabled(bool(batch_candidates(run, a, self.pairs)))
         if not editable or (self._batch_before and self._batch_before[0] is not a):
             self.clear_batch_undo()
-        ready_to_export = standalone or (run and a.sync.aligned(run) and a.sync.lag_ms is not None)
+        ready_to_export = standalone or (run and a.sync.aligned(run))
         self.export_btn.setEnabled(bool(ready_to_export and any(p.peak for p in self.pairs)))
         self.export_btn.setToolTip(
-            "승인한 최고값만 저장합니다. ADC 회차는 LED 시각과 표시 지연이 필요합니다."
+            "승인한 최고값만 저장합니다. ADC 회차는 LED 시각이 필요합니다.\n"
+            "미확정 지연은 0 ms로 계산하고 CSV의 지연값은 빈칸으로 둡니다."
         )
         self.confirm.setChecked(a.sync.confirmed)
-        self.confirm.setEnabled(
-            bool(
-                editable
-                and a.sync.aligned(run)
-                and a.sync.lag_ms is not None
-                and run.training_candidate
-            )
-        )
+        self.confirm.setEnabled(bool(editable and a.sync.aligned(run) and run.training_candidate))
         self.confirm.setToolTip(
-            "승인 여부와 별개로 회차 전체의 정렬과 품질을 확인합니다."
+            "회차 전체의 정렬과 품질을 확인합니다. 표시 지연이 미확정이면 0 ms로 가정합니다."
             if self.confirm.isEnabled()
-            else "정상 측정 회차에서 LED 시각과 표시 지연을 확정한 후 사용할 수 있습니다."
+            else "정상 측정 회차에서 LED 점등과 소등 시각을 설정한 후 사용할 수 있습니다."
         )
         for b in (self.value, self.fix, self.exclude, self.restore, self.approve, self.unapprove):
             b.setEnabled(editable)
@@ -634,9 +628,12 @@ class Review(W.QWidget):
             else f"{(p.t_adc_ms - 50) / 1000:.3f} ~ {(p.t_adc_ms + 50) / 1000:.3f}초"
         )
         v = self.predictions[i]
+        lag = (
+            "0 ms 가정" if p.lag_ms is None and p.t_led_ms is not None else f"{fmt(p.lag_ms, 1)} ms"
+        )
         self.info.setText(
             f"영상 {p.t_read:.3f}초   ·   보드 {fmt(p.t_adc_ms / 1000 if p.t_adc_ms is not None else None)}초   ·   원본 {fmt(p.display_kg, 2)} kg\n"
-            f"LED 경과 {fmt(p.t_led_ms, 1)} ms   ·   지연 {fmt(p.lag_ms, 1)} ms\n"
+            f"LED 경과 {fmt(p.t_led_ms, 1)} ms   ·   지연 {lag}\n"
             f"ADC {span}   ·   {p.count}개   {p.window}\n"
             f"{v.source}     {fmt(v.kg, 2)} kg   {(v.model_id or '')[:8]}"
         )

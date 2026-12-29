@@ -9,7 +9,7 @@ from PySide6 import QtWidgets as W
 from .series_chart import SeriesChart
 from .single_fit import NAMES
 from .single_series import STATUS, estimate_series, export_series
-from .widgets import button, col, label, panel, row
+from .widgets import button, col, label, panel, row, run_label
 
 
 class SeriesDialog(W.QDialog):
@@ -23,7 +23,8 @@ class SeriesDialog(W.QDialog):
         self.points = estimate_series(parent.samples, self.fit)
         counts = Counter(p.status for p in self.points)
         title = label(f"시계열  ·  {NAMES[self.fit.kind]}", "heading")
-        source = label(f"{self.run.run_id[:8]}   /   {self.version}   ·   {parent.notice.text()}")
+        source = label(f"{run_label(self.run)}   /   {self.version}   ·   {parent.notice.text()}")
+        source.setWordWrap(True)
         stats = label(
             f"전체 {len(self.points)}개    ·    "
             + "    ·    ".join(

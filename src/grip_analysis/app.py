@@ -18,7 +18,7 @@ from .run_manager import RunManager, status
 from .storage import Store
 from .training_ui import Training
 from .video_ui import Video
-from .widgets import STYLE, Task, button, col, label, panel, row
+from .widgets import STYLE, Task, button, col, label, panel, row, run_label
 
 
 class Window(W.QMainWindow):
@@ -65,7 +65,7 @@ class Window(W.QMainWindow):
         self.home.setToolTip(str(self.store.root))
         self.home.setDisabled(demo)
         self.browser = button("회차 열기 · 관리", self.choose_run)
-        self.browser.setToolTip("저장된 회차나 분석 버전을 열고 삭제합니다.")
+        self.browser.setToolTip("회차 이름을 변경하거나 저장된 회차와 분석 버전을 열고 삭제합니다.")
         body = col(row(self.summary, self.home, self.browser), self.stack)
         body.setContentsMargins(22, 4, 22, 8)
         outer = W.QWidget()
@@ -298,9 +298,11 @@ class Window(W.QMainWindow):
             else "ADC 없음"
         )
         self.summary.setText(
-            f"{status(run)}    ·    {run.run_id[:8]}   {revision}     /     {details}"
+            f"{run_label(run)}   {revision}    ·    {status(run)}     /     {details}"
         )
-        self.summary.setToolTip(f"{self.store.folder(run.run_id)}\n{run.reason}")
+        self.summary.setToolTip(
+            f"{self.store.folder(run.run_id)}\n{run.name}\n{run.reason}".strip()
+        )
 
     def save(self):
         if not self.run or self.run.readonly or self.video.needs_analysis():

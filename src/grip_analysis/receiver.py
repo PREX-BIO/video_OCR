@@ -193,6 +193,7 @@ class Receiver:
         *,
         synthetic=False,
         model_id=_AUTO_MODEL,
+        name="",
     ):
         if not self.lock.acquire(blocking=False):
             raise RuntimeError("이미 측정 중입니다.")
@@ -208,6 +209,7 @@ class Receiver:
                 model_id = store.pinned(conditions)
             run = Run(
                 conditions,
+                name=name,
                 transfer_id=txid,
                 port=self.port.name,
                 synthetic=synthetic,

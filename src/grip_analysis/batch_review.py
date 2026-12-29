@@ -125,7 +125,7 @@ class BatchReviewDialog(W.QDialog):
         if parent.main.run.status != "video_only":
             note += " ADC가 연결된 구간만 표시합니다."
             if parent.main.analysis.sync.lag_ms is None:
-                note += " 표시 지연은 미확정입니다."
+                note += " 표시 지연은 미확정이므로 0 ms로 가정합니다."
         explanation = label(note)
         explanation.setWordWrap(True)
         layout = col(

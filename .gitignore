@@ -6,6 +6,7 @@
 /scripts/ocr_examples.py
 
 # GripRamp storage, including roots selected through --data
+/check_data/
 data/
 runs/
 training/

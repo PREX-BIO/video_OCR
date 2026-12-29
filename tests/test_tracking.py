@@ -3,7 +3,10 @@ import numpy as np
 import pytest
 
 from grip_analysis.demo import display
+from grip_analysis.domain import Sync
+from grip_analysis.panel_seed import refine_panel
 from grip_analysis.tracking import Tracker, unlit_panel
+from grip_analysis.video import _Locator, read_frame
 
 
 def _unlit(kg):
@@ -32,6 +35,42 @@ def test_blank_rectangle_is_not_a_display():
     canvas[180:390, 90:630] = 96
     assert unlit_panel(canvas) is None
     assert unlit_panel(np.zeros_like(canvas)) is None
+
+
+@pytest.mark.parametrize("angle", [-18, 0, 12])
+def test_misplaced_unlit_seed_uses_bars_and_independent_decimal(angle):
+    image, corners = _unlit(9.95)
+    matrix = cv.getRotationMatrix2D((360, 285), angle, 1)
+    tilted = cv.warpAffine(image, matrix, (720, 576))
+    shifted = cv.transform((corners + 25 * np.float32([1, 0]))[None], matrix)[0]
+    assert not read_frame(tilted, shifted).text
+    recovered = refine_panel(tilted, shifted)
+    assert recovered is not None
+    assert read_frame(tilted, recovered).text == "9.95"
+    assert refine_panel(tilted, recovered) is None
+    # A previously blank tens cell remains inside the corrected grid.
+    changed = cv.warpAffine(_unlit(10)[0], matrix, (720, 576))
+    assert read_frame(changed, recovered).text == "10.00"
+    image[372:388, 350:364] = 96
+    assert refine_panel(cv.warpAffine(image, matrix, (720, 576)), shifted) is None
+
+
+def test_manual_alignment_keeps_source_points_and_respects_fixed_mode():
+    reference, corners = _unlit(0)
+    shifted = corners + [30, 0]
+
+    class Movie:
+        @staticmethod
+        def at(index, rotation):
+            return reference
+
+    manual = Sync(lcd=shifted.tolist(), roi_mode="manual")
+    tracker = _Locator(Movie(), manual)
+    assert tracker.refined and manual.lcd == shifted.tolist()
+    assert read_frame(reference, tracker.locate(reference)).text == "0.00"
+    fixed = _Locator(Movie(), Sync(lcd=manual.lcd, roi_mode="fixed"))
+    assert not fixed.refined
+    np.testing.assert_array_equal(fixed.locate(reference), shifted)
 
 
 def test_untextured_static_surround_and_occlusion():

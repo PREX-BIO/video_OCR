@@ -5,10 +5,12 @@ from dataclasses import replace
 
 import pytest
 from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QFileDialog
 
 from grip_analysis.app import Window
 from grip_analysis.batch_review import BatchReviewDialog
 from grip_analysis.domain import Analysis, Reading, Run, Sync
+from grip_analysis.storage import read_csv
 
 
 @pytest.fixture
@@ -126,9 +128,40 @@ def test_batch_preserves_pending_lag_and_earlier_unsaved_edit(window):
     assert checked(dialog) == {"F002", "F004"}
     dialog.apply.click()
     assert window.analysis.sync.lag_ms is None
-    assert not review.confirm.isEnabled() and not review.export_btn.isEnabled()
+    assert review.confirm.isEnabled() and review.export_btn.isEnabled()
+    assert not review.confirm.isChecked()
     review.batch_undo.click()
     assert window.dirty and window.analysis == before
+
+
+def test_unknown_lag_keeps_confirmation_and_exports_assumption(window, tmp_path, monkeypatch):
+    review = window.review
+    original = window.store.load(window.run.run_id, "r000001")
+    adc = review.pairs[9].adc
+    window.video.lag.setValue(-1)
+    review.refresh(9)
+    assert "0 ms 가정" in window.video.lag.specialValueText()
+    assert "0 ms 가정" in review.subtitle.text() and "0 ms 가정" in review.info.text()
+    assert review.confirm.isEnabled() and not review.confirm.isChecked()
+    review.confirm.click()
+    review.save.click()
+    saved = window.store.load(window.run.run_id)
+    assert saved.sync.confirmed and saved.sync.lag_ms is None
+    assert saved.edits == original.edits
+    assert window.store.load(window.run.run_id, "r000001") == original
+    path = tmp_path / "pairs.csv"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args: (str(path), ""))
+    review.export_btn.click()
+    record = next(row for row in read_csv(path) if row["reading_id"] == "F009")
+    assert record["lag_ms"] == "" and "지연 미확정" in record["reason"]
+    assert float(record["adc"]) == adc and record["t_adc_ms"] == record["t_led_ms"]
+
+
+def test_unknown_lag_does_not_replace_missing_led_time(window):
+    window.analysis.sync = Sync(1, None)
+    window.review.refresh()
+    assert not window.review.confirm.isEnabled()
+    assert not window.review.export_btn.isEnabled()
 
 
 def test_standalone_approves_without_adc_or_quality_confirmation(window):

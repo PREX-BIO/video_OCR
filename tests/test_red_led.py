@@ -89,6 +89,26 @@ def test_two_flashes_on_a_permanently_red_lens_do_not_form_one_pulse():
     assert detect_red_led(Glints(), 1_000_000) is None
 
 
+def test_small_bright_emitter_inside_a_large_red_lens():
+    class CloseUp(FixtureMovie):
+        def frames(self, rotation=0):
+            for i, image in super().frames(rotation):
+                # Only the yellow emitter changes. The surrounding red lens
+                # makes the mean change across an 11x11 patch less than 30.
+                image[14:39, 24:67] = (224, 72, 30)
+                if any(a <= i < b for a, b in self.pulses):
+                    image[24:29, 43:48] = (255, 246, 135)
+                yield i, image
+
+    movie = CloseUp()
+    roi, on, off = detect_red_led(movie, 1_000_000)
+    assert roi[0][0] <= 45 <= roi[1][0] and roi[0][1] <= 26 <= roi[1][1]
+    assert on == pytest.approx((movie.times[7] + movie.times[8]) / 2)
+    assert off == pytest.approx((movie.times[57] + movie.times[58]) / 2)
+    # Only the halo persists between flashes. The emitter must stay on too.
+    assert detect_red_led(CloseUp(pulses=((8, 20), (40, 58))), 1_000_000) is None
+
+
 def test_exposure_change_on_static_red_button_is_not_a_pulse():
     class ExposureChange(FixtureMovie):
         def frames(self, rotation=0):

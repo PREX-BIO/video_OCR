@@ -8,6 +8,7 @@ import pytest
 from grip_analysis.alignment import match
 from grip_analysis.auto_review import auto_review, review_queue
 from grip_analysis.domain import Analysis, Reading, Run, Sample, Sync
+from grip_analysis.temporal import FADE_WARNING
 
 
 @pytest.fixture
@@ -154,8 +155,19 @@ def test_one_clear_frame_needs_both_sides_and_rising_context(capture):
             raw_warning="숫자 획 불명확", text="", raw_text="", tentative="2.35", brightness_text=""
         )
     assert not auto_review(*capture, deepcopy(data))
+    pending = deepcopy(data)
+    pending.readings[2] = replace(pending.readings[2], warning=FADE_WARNING)
+    assert list(auto_review(*capture, pending)) == ["F206", "F212"]
+    pending.change("F212", "approve")
+    assert not auto_review(*capture, pending)
     data.frames[5]["tentative"] = "2.38"
     assert list(auto_review(*capture, data)) == ["F206"]
+
+
+def test_pending_projection_still_flags_a_preceding_spike(capture):
+    data = series(2.2, 2.95, 2.55)
+    data.readings[2] = replace(data.readings[2], warning=FADE_WARNING)
+    assert list(auto_review(*capture, data)) == ["F206", "F212"]
 
 
 def test_plateau_at_cut_can_confirm_an_off_grid_reading(capture):

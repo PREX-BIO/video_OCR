@@ -6,11 +6,11 @@ from PySide6 import QtWidgets as W
 from serial.tools.list_ports import comports
 
 from . import protocol as spec
-from .domain import Conditions
+from .domain import RUN_NAME_LIMIT, Conditions
 from .plots import Charts
 from .preview import live
 from .receiver import connect
-from .widgets import button, col, label, panel, row
+from .widgets import RunNameEdit, button, col, label, panel, row
 
 
 class Capture(W.QWidget):
@@ -23,11 +23,16 @@ class Capture(W.QWidget):
         self.timer.setTimerType(C.Qt.PreciseTimer)
         self.timer.timeout.connect(self.countdown)
         self.deadline = None
+        self._pending_name = ""
         self.clock = monotonic
         self.cancel = button("취소", self.abort)
         self.cancel.hide()
-        self.fields = [W.QLineEdit() for _ in range(4)]
         form = W.QFormLayout()
+        self.run_name = RunNameEdit()
+        self.run_name.setPlaceholderText("선택 입력 · 예) 오른손 1차")
+        self.run_name.setToolTip(f"이번 회차만 구분하는 이름입니다. 최대 {RUN_NAME_LIMIT}자")
+        form.addRow("회차 이름", self.run_name)
+        self.fields = [W.QLineEdit() for _ in range(4)]
         for text, example, w in zip(
             ["센서 ID", "저항", "전원", "장착 조건"],
             [spec.SENSOR, spec.RESISTANCE, "실제 전압 입력", "예) 고정 위치 A"],
@@ -133,8 +138,9 @@ class Capture(W.QWidget):
     def _clear_countdown(self):
         self.timer.stop()
         self.deadline = None
+        self._pending_name = ""
         self.cancel.hide()
-        for field in self.fields:
+        for field in (self.run_name, *self.fields):
             field.setEnabled(True)
 
     def abort(self):
@@ -150,9 +156,10 @@ class Capture(W.QWidget):
         except ValueError as exc:
             self.main.message(str(exc))
             return
+        self._pending_name = self.run_name.committed_text()
         self.start.setDisabled(True)
         self.cancel.show()
-        for field in self.fields:
+        for field in (self.run_name, *self.fields):
             field.setDisabled(True)
         self.deadline = self.clock() + spec.COUNTDOWN_S
         self.timer.start()
@@ -171,6 +178,7 @@ class Capture(W.QWidget):
         if remaining > 0:
             self.state.setText(f"{ceil(remaining)}초 후 측정을 시작합니다")
             return
+        name = self._pending_name
         self._clear_countdown()
         if self.main.worker or not self.ready():
             return
@@ -184,7 +192,9 @@ class Capture(W.QWidget):
         self.update_live([], "측정 준비")
         self.main.busy(
             "수신 중",
-            lambda emit, stop: receiver.acquire(store, conditions, emit, stop, model_id=model_id),
+            lambda emit, stop: receiver.acquire(
+                store, conditions, emit, stop, model_id=model_id, name=name
+            ),
             self.finished,
             self.update_live,
         )
@@ -214,6 +224,7 @@ class Capture(W.QWidget):
 
     def finished(self, run):
         self.last_run_id = run.run_id
+        self.run_name.clear()
         if not self.receiver.usable:
             self.toggle()
         if run.complete:

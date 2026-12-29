@@ -7,9 +7,21 @@ from uuid import uuid4
 
 from .protocol import DURATION_S, PROTOCOL_VERSION, SAMPLE_COUNT
 
+RUN_NAME_LIMIT = 60
+
 
 def now():
     return datetime.now(UTC).isoformat()
+
+
+def normalize_run_name(text: str) -> str:
+    """Names are optional display metadata, independent of IDs and measurement conditions."""
+    if not isinstance(text, str):
+        raise TypeError("회차 이름은 문자열로 입력하세요.")
+    name = " ".join(text.split())
+    if len(name) > RUN_NAME_LIMIT:
+        raise ValueError(f"회차 이름은 {RUN_NAME_LIMIT}자까지 입력할 수 있습니다.")
+    return name
 
 
 @dataclass(frozen=True)
@@ -50,6 +62,10 @@ class Run:
     model_id: str | None = None
     video: str | None = None
     acquisition: dict | None = None
+    name: str = ""
+
+    def __post_init__(self):
+        self.name = normalize_run_name(self.name)
 
     @property
     def duration_s(self):

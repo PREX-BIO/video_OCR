@@ -91,7 +91,7 @@ def test_run_records_board_configuration(store, condition):
         "tone_hz": 2000,
         "start_tone_ms": 120,
         "end_tone_ms": 400,
-        "baud_rate": 115200,
+        "baud_rate": 117_647,
         "sample_rate_hz": 50,
         "interval_us": 20_000,
         "expected_count": 500,
@@ -223,7 +223,7 @@ def test_open_waits_for_reset_before_ready(monkeypatch):
     monkeypatch.setattr(receiver.time, "sleep", boot)
     rx = receiver.connect("mock")
     [(device, config)] = opened
-    assert device == "mock" and config["baudrate"] == 115200
+    assert device == "mock" and config["baudrate"] == 117_647
     assert (config["bytesize"], config["parity"], config["stopbits"]) == (8, "N", 1)
     assert waits == [2.0] and rx.last_id == "NONE" and port.sent == [b"?\n"]
 

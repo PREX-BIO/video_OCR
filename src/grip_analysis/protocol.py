@@ -1,7 +1,7 @@
 """Fixed board contract. Only the PC countdown precedes the start command."""
 
 PROTOCOL_VERSION = 3
-BAUD_RATE = 115_200
+BAUD_RATE = 117_647
 SAMPLE_RATE = 50
 INTERVAL_US = 1_000_000 // SAMPLE_RATE
 DURATION_S = 10

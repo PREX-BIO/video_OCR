@@ -25,6 +25,8 @@ def status(record, cfg):
         return "백라이트·추적 정보 없음"
     light = STATES.get(record["backlight"], "미확인")
     source = SOURCES.get(record.get("roi_source"), "위치 미확인")
+    if record.get("grid_refined"):
+        source += " · 획 정렬"
     if record.get("roi_source") == "fixed":
         source = ("수동 " if cfg.lcd else "자동 ") + source
         return f"백라이트 {light}   ·   {source} · 추적 안 함"
@@ -134,6 +136,8 @@ class OcrDialog(W.QDialog):
         self.warning.setVisible(bool(self.warning.text()))
         self.warning.setStyleSheet("color:#a35310")
         comparisons = []
+        if record.get("stroke_calibrated"):
+            comparisons.append("영상 내 획별 대비 보정")
         if "brightness_text" in record:
             value = record["brightness_text"]
             comparisons.append(f"밝기 단독 OCR   {value + ' kg' if value else '미확정'}")

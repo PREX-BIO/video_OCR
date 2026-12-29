@@ -83,6 +83,82 @@ def test_decreasing_and_overlaid_digits_preserved():
     assert any("감소" in f for f in frames[5]["flags"])
 
 
+@pytest.mark.parametrize("break_before", ["none", "gap", "light", "tracking"])
+def test_unlit_residual_bars_use_colour_and_separate_pts_luminance_check(break_before):
+    nine = extract(unlit(0.90), 4)
+    four = extract(unlit(0.40), 4)
+    # The top and bottom strokes have lost their colour but are still dark.
+    residual = replace(four, contrast=four.contrast.copy())
+    residual.contrast[2, [0, 3], 0] = 0.6 * nine.contrast[2, [0, 3], 0]
+    assert score(residual, "off").text == "0.90"
+    samples = [nine] * 30 + [residual] + [four] * 30
+    times = np.arange(len(samples)) / 60
+    frames = [{"tracking_confidence": 1} for _ in samples]
+    if break_before == "gap":
+        times[30:] += 0.2
+    elif break_before == "light":
+        samples[28:30] = [replace(nine, lighting=(112, 195))] * 2
+    elif break_before == "tracking":
+        frames[29]["tracking_confidence"] = 0.1
+    original = residual.contrast.copy()
+    obs = decode_sequence(samples, frames, times)
+    assert obs[30].text == "0.40" and frames[30]["stroke_calibrated"]
+    assert frames[30]["brightness_text"] == ("0.40" if break_before == "none" else "0.90")
+    np.testing.assert_array_equal(residual.contrast, original)
+
+
+@pytest.mark.parametrize("case", ["static", "glare", "monochrome", "forced_on", "short"])
+def test_no_variable_stroke_calibration_without_usable_off_levels(case):
+    samples = [extract(unlit(value), 4) for value in (3.80, 3.15)]
+    if case == "glare":
+        for sample in samples:
+            sample.background[2, 0, 0] += 80
+    if case == "monochrome":
+        for sample in samples:
+            sample.contrast[..., 1] = 0
+    sequence = [samples[0]] * 50 if case == "static" else samples * (6 if case == "short" else 25)
+    frames = [{"tracking_confidence": 1} for _ in sequence]
+    decode_sequence(
+        sequence, frames, np.arange(len(sequence)) / 60, "on" if case == "forced_on" else "auto"
+    )
+    assert not any(f.get("stroke_calibrated") for f in frames)
+
+
+def test_stroke_calibration_preserves_ambiguous_tens_and_missing_dot():
+    nine, ten = (extract(unlit(value), 4) for value in (9.95, 10.00))
+    faint = replace(nine, contrast=nine.contrast.copy())
+    faint.contrast[0, 1:3] = ten.contrast[0, 1:3] * 0.3
+    no_dot = replace(ten, contrast=ten.contrast.copy())
+    no_dot.contrast[1, 7] = 0
+    samples = [nine] * 25 + [faint, no_dot] + [ten] * 25
+    frames = [{"tracking_confidence": 1} for _ in samples]
+    obs = decode_sequence(samples, frames, np.arange(len(samples)) / 60)
+    assert all(f["stroke_calibrated"] for f in frames)
+    assert (obs[24].text, obs[27].text) == ("9.95", "10.00")
+    assert obs[25].warning == "희미한 십의 자리" and not obs[25].text
+    assert obs[26].warning == "소수점 위치 불명확" and not obs[26].text
+
+
+@pytest.mark.parametrize("fps,expected", [(60, True), (120, False)])
+def test_lit_persistence_is_measured_in_seconds(fps, expected):
+    # Same sequence of pixel values, different physical fall time. A fast
+    # display should keep the ordinary lit decoder, even with strong chroma.
+    eight = replace(extract(unlit(1.18), 4), lighting=(95, 185))
+    one = replace(extract(unlit(1.11), 4), lighting=(95, 185))
+    transition = []
+    for level in (0.95, 0.82, 0.70, 0.57, 0.44, 0.31, 0.18, 0.05):
+        response = np.array([level, max(0, level - 0.3)])
+        contrast = one.contrast + response * (eight.contrast - one.contrast)
+        transition.append(replace(one, contrast=contrast))
+    samples = ([eight] * 10 + transition + [one] * 10) * 3
+    frames = [{"tracking_confidence": 1} for _ in samples]
+    obs = decode_sequence(samples, frames, np.arange(len(samples)) / fps)
+    assert all(f.get("stroke_calibrated", False) == expected for f in frames)
+    assert obs[0].text == "1.18" and obs[-1].text == "1.11"
+    if expected:
+        assert obs[13].text == "1.11"
+
+
 class TwoLights:
     path = "memory"
     pts = tuple(200 + i * 20 + i % 3 for i in range(60))

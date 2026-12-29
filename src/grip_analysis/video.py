@@ -12,6 +12,7 @@ from .alignment import edit_decisions
 from .domain import Analysis, Edit, record_for
 from .lcd import channels, extract, maps
 from .ocr import Observation, candidates, decode_lcd, decode_sequence
+from .panel_seed import measurement_panel, refine_panel
 from .tracking import Tracker, unlit_panel
 
 
@@ -179,16 +180,29 @@ class _Locator:
         self.cfg = cfg
         self.tracker = None
         self.fixed = None
+        self.refined = False
         self.confidence = 0.0
         self.measurement_seed = measured and cfg.roi_mode == "auto"
         if cfg.roi_mode == "fixed":
-            self.fixed = (
-                np.float32(cfg.lcd)
-                if cfg.lcd
-                else _detect(movie.at(cfg.reference, cfg.rotation), cfg.digits)
-            )
+            if cfg.lcd:
+                self.fixed = np.float32(cfg.lcd)
+            else:
+                image = movie.at(cfg.reference, cfg.rotation)
+                self.fixed = self._register(image, _detect(image, cfg.digits))
         elif cfg.lcd:
-            self.tracker = Tracker(movie.at(cfg.reference, cfg.rotation), cfg.lcd)
+            image = movie.at(cfg.reference, cfg.rotation)
+            self.tracker = Tracker(image, self._register(image, cfg.lcd))
+
+    def _register(self, image, points):
+        # Keep the user's original quadrilateral in Sync. Only the tracking
+        # reference and the effective crop in the frame evidence are refined.
+        self.refined = False
+        if points is not None and self.cfg.digits == 4:
+            corrected = refine_panel(image, points)
+            if corrected is not None:
+                self.refined = True
+                return corrected
+        return points
 
     def locate(self, image):
         self.confidence = 0.0
@@ -205,12 +219,10 @@ class _Locator:
             return None
         points = None
         if self.measurement_seed:
-            from .panel_seed import measurement_panel
-
             points = measurement_panel(image, self.cfg.digits)
             self.measurement_seed = False
         if points is None:
-            points = _detect(image, self.cfg.digits)
+            points = self._register(image, _detect(image, self.cfg.digits))
         if points is not None:
             self.tracker = Tracker(image, points)
             self.confidence = self.tracker.confidence
@@ -246,6 +258,8 @@ def _record(movie, locator, i, image, led=None):
         "tracking_confidence": locator.confidence if crop is not None else 0.0,
         "warning": error,
     }
+    if locator.refined and crop is not None:
+        record["grid_refined"] = True
     return crop, record
 
 

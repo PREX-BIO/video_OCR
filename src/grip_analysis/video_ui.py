@@ -107,7 +107,8 @@ class Video(W.QWidget):
         self.on, self.off = spin(-1, 86400, 5, " 초"), spin(-1, 86400, 5, " 초")
         self.lag = spin(-1, DURATION_S * 1000, 2, " ms")
         self.lag.setToolTip(
-            "힘을 가한 뒤 숫자가 표시되기까지의 시간입니다. 회차 전체의 ADC 매칭에 적용합니다."
+            "힘을 가한 뒤 숫자가 표시되기까지의 시간입니다. 모르면 미확정으로 두세요.\n"
+            "검토와 학습에서는 0 ms로 가정하며, 직접 입력한 값은 회차 전체에 적용합니다."
         )
         for w, text in (
             (self.on, "LED 점등 시각"),
@@ -118,6 +119,7 @@ class Video(W.QWidget):
             w.setSpecialValueText("미확정")
             w.setValue(-1)
             w.valueChanged.connect(self.sync_change)
+        self.lag.setSpecialValueText("미확정 · 0 ms 가정")
         self.hint = label()
         self.hint.setWordWrap(True)
         self.attach = button("영상 불러오기", lambda: self.choose(False), True)
@@ -209,7 +211,7 @@ class Video(W.QWidget):
             layout.addWidget(stamp, i, 2)
         layout.addWidget(label("표시 지연"), 2, 0)
         layout.addWidget(self.lag, 2, 1)
-        layout.addWidget(button("미확정 설정", lambda: self.lag.setValue(-1)), 2, 2)
+        layout.addWidget(button("입력 해제", lambda: self.lag.setValue(-1)), 2, 2)
         layout.setColumnStretch(1, 1)
         return layout
 
@@ -429,6 +431,8 @@ class Video(W.QWidget):
         self.next_frame.setEnabled(i < self.slider.maximum())
         if not self.main.movie:
             return
+        exists = any(r.frame == i for r in self.main.analysis.readings)
+        self.add_reading.setText("현재 판독 검토" if exists else "현재 프레임 판독 추가")
         t = self.video_time(i)
         self.frame.setText(f"{t:.4f} 초")
         on, off = self.on.value(), self.off.value()
@@ -561,7 +565,8 @@ class Video(W.QWidget):
         if self.draft is None:
             self.main.dirty = True
             if self.sender() is self.lag:
-                m.message("표시 지연을 회차 전체에 적용했습니다. 신호 검토에서 저장하세요.")
+                status = "미확정 · 0 ms 가정" if s.lag_ms is None else f"{s.lag_ms:g} ms"
+                m.message(f"회차 전체 표시 지연 {status} · 신호 검토에서 저장하세요.")
 
     def edit_areas(self):
         # The saved readings must keep their original transform until OCR succeeds.
@@ -710,18 +715,18 @@ class Video(W.QWidget):
         if cfg.clip and not cfg.t_on <= self.video_time(i) < cfg.t_off:
             m.message("시각 보정용 프레임입니다. 점등·소등 시각을 먼저 수정하세요.")
             return
-        if any(r.frame == i for r in m.analysis.readings):
-            m.message("이미 판독된 프레임입니다. 검토 화면에서 수정하세요.")
-            return
-        m.review.clear_batch_undo()
-        m.analysis.readings.append(
-            Reading(i, self.video_time(i), None, "사용자가 지정한 원본 프레임", "수동 판독 필요")
-        )
-        m.analysis.readings.sort(key=lambda r: r.frame)
-        m.analysis.sync.confirmed = False
-        m.dirty = True
+        if not any(r.frame == i for r in m.analysis.readings):
+            m.review.clear_batch_undo()
+            m.analysis.readings.append(
+                Reading(
+                    i, self.video_time(i), None, "사용자가 지정한 원본 프레임", "수동 판독 필요"
+                )
+            )
+            m.analysis.readings.sort(key=lambda r: r.frame)
+            m.analysis.sync.confirmed = False
+            m.dirty = True
         m.goto(2)
-        m.review.select(next(k for k, r in enumerate(m.analysis.readings) if r.frame == i))
+        m.review.select(next(k for k, p in enumerate(m.review.pairs) if p.frame == i))
 
     def review(self):
         if self.off.value() >= 0 and self.on.value() >= self.off.value():

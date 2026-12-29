@@ -154,7 +154,19 @@ def test_standalone_and_missing_video(qtbot, tmp_path, monkeypatch, clip):
     assert w.review.timeline.isHidden()
     w.goto(1)
     w.video.slider.setValue(8)
-    w.video.add()
+    # Registration now reads the first frame of the second glyph directly.
+    count = len(w.analysis.readings)
+    assert w.video.add_reading.text() == "현재 판독 검토"
+    w.video.add_reading.click()
+    assert w.stack.currentIndex() == 2 and len(w.analysis.readings) == count
+    assert w.review.pairs[w.review.current_index()].frame == 8
+    assert w.review.value.value() == 0.10 and not w.dirty
+    w.review.approve.click()
+    w.goto(1)
+    w.video.slider.setValue(9)
+    assert w.video.add_reading.text() == "현재 프레임 판독 추가"
+    w.video.add_reading.click()
+    assert len(w.analysis.readings) == count + 1
     w.review.value.setValue(0.10)
     w.review.fix.click()
     assert not w.review.confirm.isEnabled() and w.review.pairs[0].adc is None
@@ -164,6 +176,7 @@ def test_standalone_and_missing_video(qtbot, tmp_path, monkeypatch, clip):
     w.open_run(w.run.run_id)
     qtbot.waitUntil(lambda: w.worker is None)
     assert w.movie is None and next(p for p in w.review.pairs if p.frame == 8).approved_kg == 0.1
+    assert next(p for p in w.review.pairs if p.frame == 9).corrected_kg == 0.1
     w.close()
 
 

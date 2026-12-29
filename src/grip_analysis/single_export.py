@@ -4,6 +4,7 @@ import csv
 
 from .preview import predict
 from .protocol import ADC_MAX
+from .single_compare import predict_point
 from .single_fit import MAX_KG, bounded_kg, fit_responses
 
 
@@ -29,7 +30,7 @@ def equation_details(curve, fit):
     }
 
 
-def export_curve(path, run, version, sync, curve, snapshot=None, fit=None):
+def export_curve(path, run, version, sync, curve, snapshot=None, fit=None, *, samples=()):
     """Export observations and both directions of the selected equation."""
     if fit is None:
         fit = next(iter(fit_responses(curve).values()))
@@ -66,7 +67,10 @@ def export_curve(path, run, version, sync, curve, snapshot=None, fit=None):
             data["single_kg"] = number(estimate)
             data["inverse_status"] = fit.status(raw, adc)
             if snapshot:
-                previous = bounded_kg(predict(snapshot["model"], adc))
+                model = snapshot["model"]
+                previous = bounded_kg(
+                    predict_point(model, point, samples) if point else predict(model, adc)
+                )
                 data["model_kg"] = number(previous)
                 if estimate is not None and previous is not None:
                     data["single_minus_model_kg"] = number(estimate - previous)

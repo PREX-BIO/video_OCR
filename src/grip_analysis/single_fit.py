@@ -26,6 +26,17 @@ def bounded_kg(value: float | None) -> float | None:
     return min(value, MAX_KG)
 
 
+def log_force(adc: float, b: float, c: float) -> float | None:
+    """Invert the through-origin log equation used by both calibration paths."""
+    if not (0 <= adc <= ADC_MAX and 0 < b and 0 < c and isfinite(b) and isfinite(c)):
+        return None
+    try:
+        value = c * expm1(float(adc) / b)
+    except OverflowError:
+        return None
+    return value if isfinite(value) else None
+
+
 @dataclass(frozen=True)
 class Response:
     kind: str
@@ -80,10 +91,7 @@ class Response:
         if not 0 <= adc <= ADC_MAX:
             return None
         if self.kind == "log":
-            try:
-                value = self.c * expm1(adc / self.b)
-            except OverflowError:
-                return None
+            return log_force(adc, self.b, self.c)
         elif self.kind == "saturation":
             if adc >= self.a + self.b:
                 return None
@@ -124,24 +132,27 @@ class Response:
         return (fmean(errors) if errors else None, len(errors))
 
 
-def _curved(x, y, kind):
+def curved_parameters(x, y, kind, weights=None):
     """Profile the single positive scale c; solve the other coefficients by least squares."""
     # Cover scales well below/above the inputs. A boundary optimum indicates
     # an unidentifiable scale (e.g. a straight line), so omit that candidate.
     left, right = np.log([x.min() * 1e-8, x.max() * 1e5])
+    w = 1.0 if weights is None else weights
     for _ in range(5):
         grid = np.linspace(left, right, 81)
         c = np.exp(grid[:, None])
         if kind == "log":
             z = np.log1p(x / c)
-            b = np.sum(z * y, axis=1) / np.sum(z * z, axis=1)
+            b = np.sum(w * z * y, axis=1) / np.sum(w * z * z, axis=1)
             a = np.zeros_like(b)
         else:
             z = x / (x + c)
-            centered = z - z.mean(axis=1, keepdims=True)
-            b = np.sum(centered * (y - y.mean()), axis=1) / np.sum(centered**2, axis=1)
-            a = y.mean() - b * z.mean(axis=1)
-        errors = np.sum((y - (a[:, None] + b[:, None] * z)) ** 2, axis=1)
+            mean_z = np.average(z, axis=1, weights=weights)
+            mean_y = np.average(y, weights=weights)
+            centered = z - mean_z[:, None]
+            b = np.sum(w * centered * (y - mean_y), axis=1) / np.sum(w * centered**2, axis=1)
+            a = mean_y - b * mean_z
+        errors = np.sum(w * (y - (a[:, None] + b[:, None] * z)) ** 2, axis=1)
         errors[b <= 0] = np.inf
         i = int(np.argmin(errors))
         if i == 0 or i == len(grid) - 1:
@@ -174,7 +185,7 @@ def fit_responses(curve: Curve) -> dict[str, Response]:
     # degree of freedom for nonlinear fits. Two points can only support a line.
     if x.min() > 0 and sse > 1e-12 * total:
         for kind, minimum in (("log", 3), ("saturation", 4)):
-            if len(x) >= minimum and (params := _curved(x, y, kind)):
+            if len(x) >= minimum and (params := curved_parameters(x, y, kind)):
                 add(kind, *params)
     add("linear", intercept, slope, None, sse)
     return fits

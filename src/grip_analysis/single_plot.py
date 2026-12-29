@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QSizePolicy
 from .plots import BLUE, FONT, ORANGE, TEAL, NavigableChart
 from .preview import predict
 from .protocol import ADC_MAX
-from .single_fit import MAX_KG, Response
+from .single_fit import MAX_KG, Response, bounded_kg
 
 
 def _adc_steps(fit: Response, left: float, right: float):
@@ -64,7 +64,7 @@ class RelationChart(NavigableChart):
             "추정 ADC는 정수로 반올림합니다. kgf 또는 ADC가 관측 범위를 벗어나면 점선입니다."
         )
 
-    def draw_curve(self, curve, fit, model):
+    def draw_curve(self, curve, fit, model, predictions=()):
         self.reset_gesture()
         same_run = curve is self.curve
         xlim = self.ax.get_xlim()
@@ -121,7 +121,28 @@ class RelationChart(NavigableChart):
                 label="계산 제외" if FONT else "Excluded",
             )
         xmax = max(p.kg for p in curve.points)
-        if model:
+        if model and model["kind"] == "torch_history":
+            # The same ADC can correspond to different histories, so do not connect points.
+            pairs = [
+                (kg, p.adc)
+                for p, raw in zip(curve.points, predictions)
+                if not p.reason and (kg := bounded_kg(raw)) is not None
+            ]
+            if pairs:
+                xs, ys = zip(*pairs, strict=True)
+                xmax = max(xmax, max(xs))
+                ax.scatter(
+                    xs,
+                    ys,
+                    marker="D",
+                    facecolors="none",
+                    edgecolors=BLUE,
+                    linewidths=1.25,
+                    s=38,
+                    zorder=4,
+                    label="시계열 추정" if FONT else "History",
+                )
+        elif model:
             # A saved calibration is defined in the reverse direction. Draw it
             # parametrically so that plateaus do not require a unique inverse.
             ys = range(max(0, ceil(model["low"])), min(ADC_MAX, floor(model["high"])) + 1)

@@ -7,7 +7,7 @@ from PySide6 import QtCore as C
 from PySide6 import QtGui as G
 from PySide6 import QtWidgets as W
 
-from .preview import predict
+from .preview import HISTORY_COUNT, MODEL_NAMES, predict
 from .protocol import ADC_MAX
 from .series_ui import SeriesDialog
 from .single_compare import comparison, compatible_models
@@ -15,7 +15,7 @@ from .single_export import export_curve
 from .single_fit import MAX_KG, NAMES, bounded_kg, fit_responses, round_adc
 from .single_plot import RelationChart
 from .single_run import build_curve
-from .widgets import button, col, label, panel, row, spin, tree
+from .widgets import button, col, label, panel, row, run_label, spin, tree
 
 
 def kg(value):
@@ -112,6 +112,7 @@ class SingleRun(W.QWidget):
         self.observed = label()
         self.observed.setWordWrap(True)
         self.previous = label()
+        self.previous.setWordWrap(True)
         self.previous.setStyleSheet("font-weight:600;color:#1565ae;")
         self.metrics = label()
         self.metrics.setWordWrap(True)
@@ -124,6 +125,10 @@ class SingleRun(W.QWidget):
         )
         self.table.headerItem().setToolTip(
             3, "승인 kgf로 추정한 ADC입니다. 소수점 이하는 0.5부터 올립니다."
+        )
+        self.table.headerItem().setToolTip(
+            4,
+            f"시계열 모델은 판독 시점까지 연속 ADC {HISTORY_COUNT}개가 있는 승인점에서만 비교합니다.",
         )
         self.table.headerItem().setToolTip(
             5, "실측 ADC 중앙값에서 반올림한 추정 ADC를 뺀 값입니다."
@@ -204,10 +209,8 @@ class SingleRun(W.QWidget):
         self.direction.currentIndexChanged.connect(self.lookup)
         self.force.valueChanged.connect(lambda: self.select_direction(0))
         self.adc.valueChanged.connect(lambda: self.select_direction(1))
-        self.table.itemClicked.connect(lambda item, _: self.lookup_adc(item.data(0, C.Qt.UserRole)))
-        self.table.itemActivated.connect(
-            lambda item, _: self.lookup_adc(item.data(0, C.Qt.UserRole))
-        )
+        self.table.itemClicked.connect(self.lookup_row)
+        self.table.itemActivated.connect(self.lookup_row)
 
     def navigation(self):
         self.kg_bar = W.QScrollBar(C.Qt.Horizontal)
@@ -288,7 +291,10 @@ class SingleRun(W.QWidget):
             for run in runs:
                 if not run.complete:
                     continue
-                self.source.addItem(f"{stamp(run.created)}   ·   {run.run_id[:8]}", run.run_id)
+                self.source.addItem(f"{run_label(run)}   ·   {stamp(run.created)}", run.run_id)
+                self.source.setItemData(
+                    self.source.count() - 1, f"{run.run_id}\n{run.name}".strip(), C.Qt.ToolTipRole
+                )
             if current and (index := self.source.findData(current.run_id)) >= 0:
                 self.source.setCurrentIndex(index)
         self.change_run()
@@ -313,9 +319,7 @@ class SingleRun(W.QWidget):
             self.compare_box.addItem("비교 안 함" if self.models else "같은 조건의 모델 없음")
             active = m.store.active()["model_id"]
             for mid, snap in self.models.items():
-                name = {"linear": "구간 선형", "isotonic": "단조 회귀", "torch": "PyTorch"}[
-                    snap["model"]["kind"]
-                ]
+                name = MODEL_NAMES[snap["model"]["kind"]]
                 suffix = (
                     " · 측정 당시"
                     if mid == self.run.model_id
@@ -467,17 +471,19 @@ class SingleRun(W.QWidget):
         self.comparison.setVisible(bool(self.snapshot))
         self.table.setColumnHidden(4, self.snapshot is None)
         if self.snapshot:
-            score = self.score = comparison(self.main.store, self.run, self.curve, self.snapshot)
+            score = self.score = comparison(
+                self.main.store, self.run, self.curve, self.snapshot, samples=self.samples
+            )
             for index, point in enumerate(self.curve.points):
                 item = self.table.topLevelItem(index)
-                estimate = bounded_kg(predict(self.snapshot["model"], point.adc))
-                item.setText(
-                    4, f"{estimate:.2f}" if estimate is not None and not point.reason else "—"
-                )
+                estimate = bounded_kg(score.predictions[index])
+                item.setText(4, f"{estimate:.2f}" if estimate is not None else "—")
+                if not point.reason:
+                    item.setToolTip(4, self.unavailable() if estimate is None else "")
             stats = (
                 f"평균 절대오차 {score.mae:.2f} kgf   ·   최대 {score.max_error:.2f} kgf"
                 if score.count
-                else "유효 범위 안에 승인점이 없습니다."
+                else self.unavailable()
             )
             self.metrics.setText(
                 f"{score.provenance}    ·    승인점 {score.count}/{score.total}개 비교\n{stats}"
@@ -489,9 +495,38 @@ class SingleRun(W.QWidget):
 
     def redraw(self):
         self.plot.draw_curve(
-            self.curve, self.fit, self.snapshot["model"] if self.snapshot else None
+            self.curve,
+            self.fit,
+            self.snapshot["model"] if self.snapshot else None,
+            self.score.predictions if self.score else (),
         )
         self.lookup(redrawing=True)
+
+    @property
+    def uses_history(self):
+        return self.snapshot is not None and self.snapshot["model"]["kind"] == "torch_history"
+
+    def unavailable(self):
+        if self.uses_history:
+            return f"범위 밖이거나 연속 ADC {HISTORY_COUNT}개가 부족합니다."
+        return "모델 범위 밖입니다."
+
+    def lookup_row(self, item, column):
+        self.lookup_adc(item.data(0, C.Qt.UserRole))
+        if not self.uses_history:
+            return
+        index = self.table.indexOfTopLevelItem(item)
+        point = self.curve.points[index]
+        other = bounded_kg(self.score.predictions[index])
+        if other is None:
+            self.previous.setText(point.reason or self.unavailable())
+            return
+        self.previous.setText(
+            f"{point.reading_id} · 시계열 추정 {kg(other)}   ·   승인값 대비 {other - point.kg:+.2f} kgf"
+        )
+        self.plot.show_query(
+            point.adc, bounded_kg(self.fit.kg(point.adc)), other, self.focus.isChecked()
+        )
 
     def lookup_adc(self, adc):
         with C.QSignalBlocker(self.adc):
@@ -564,7 +599,6 @@ class SingleRun(W.QWidget):
         color = "#00776a" if status == "in_range" else "#965313"
         self.status.setStyleSheet(f"color:{color};font-weight:600;")
         self.estimate.setStyleSheet(f"color:{color};")
-        other = bounded_kg(predict(self.snapshot["model"], adc)) if self.snapshot else None
         self.observed.setText(detail)
         alternatives = []
         for kind, candidate in self.fits.items():
@@ -585,7 +619,11 @@ class SingleRun(W.QWidget):
             alternatives.append(f"{NAMES[kind]}  {text}")
         self.alternatives.setText("    ·    ".join(alternatives))
         self.alternatives.setVisible(bool(alternatives))
-        if self.snapshot:
+        other = None
+        if self.uses_history:
+            self.previous.setText("시계열 추정은 아래 표에서 판독 행을 선택하세요.")
+        elif self.snapshot:
+            other = bounded_kg(predict(self.snapshot["model"], adc))
             diff = (
                 f"   ·   한 회차 − 모델  {estimate - other:+.2f} kgf"
                 if other is not None and estimate is not None
@@ -613,6 +651,7 @@ class SingleRun(W.QWidget):
                     self.curve,
                     self.snapshot,
                     self.fit,
+                    samples=self.samples,
                 )
                 self.main.message(f"한 회차 결과 저장 완료 · {path}")
             except OSError as exc:
